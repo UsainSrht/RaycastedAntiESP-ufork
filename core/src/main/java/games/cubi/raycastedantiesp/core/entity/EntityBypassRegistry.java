@@ -10,6 +10,10 @@ package games.cubi.raycastedantiesp.core.entity;
 
 import games.cubi.utils.sets.CopyOnWriteMTIntSet;
 
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * Global registry of entity IDs which RaycastedAntiESP must ignore.
  */
@@ -21,15 +25,50 @@ public final class EntityBypassRegistry {
     private EntityBypassRegistry() {
     }
 
+    /**
+     * Despawned entities stay bypassed for this long. The despawn is observed on the main thread, but Netty threads may still be
+     * processing trailing packets (velocity, movement, metadata...) for that entity. If the bypass were dropped immediately, those
+     * packets would look like they arrived before a spawn packet and be queued as post-spawn tasks that can never run.
+     */
+    private static final long DESPAWN_GRACE_NANOS = 10_000_000_000L;
+    // Insertion ordered, and every deadline uses the same grace period, so the oldest deadline is always first. Guarded by itself.
+    private static final LinkedHashMap<Integer, Long> PENDING_REMOVAL_DEADLINES = new LinkedHashMap<>();
+
     public static void addEntity(int entityID) {
         BYPASSED_ENTITY_IDS.add(entityID);
+        synchronized (PENDING_REMOVAL_DEADLINES) {
+            PENDING_REMOVAL_DEADLINES.remove(entityID); // re-bypassed, so a pending removal must not undo it
+        }
     }
 
     /**
      * For use when an entity is despawned/killed, or in other words completely gone from the server.
+     * The bypass is dropped after a short grace period rather than immediately, see {@link #DESPAWN_GRACE_NANOS}.
+     * @return whether the entity was bypassed.
      */
     public static boolean markEntityDespawned(int entityID) {
-        return BYPASSED_ENTITY_IDS.remove(entityID);
+        long now = System.nanoTime();
+        synchronized (PENDING_REMOVAL_DEADLINES) {
+            purgeExpired(now);
+            if (!BYPASSED_ENTITY_IDS.contains(entityID)) {
+                return false;
+            }
+            PENDING_REMOVAL_DEADLINES.remove(entityID); // move to the newest position
+            PENDING_REMOVAL_DEADLINES.put(entityID, now + DESPAWN_GRACE_NANOS);
+            return true;
+        }
+    }
+
+    private static void purgeExpired(long now) {
+        Iterator<Map.Entry<Integer, Long>> iterator = PENDING_REMOVAL_DEADLINES.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<Integer, Long> entry = iterator.next();
+            if (entry.getValue() - now > 0) {
+                return;
+            }
+            BYPASSED_ENTITY_IDS.remove(entry.getKey());
+            iterator.remove();
+        }
     }
 
     public static boolean isBypassed(int entityID) {
