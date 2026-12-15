@@ -419,6 +419,20 @@ public class NettyData implements Clearable {
         return this;
     }
 
+    private String currentDimensionType = null; // Netty thread access only
+
+    /**
+     * @return The namespaced dimension type of the current world (e.g. minecraft:the_nether), or null if unknown.
+     */
+    public @Nullable String getCurrentDimensionType() {
+        return currentDimensionType;
+    }
+
+    public NettyData setCurrentDimensionType(@Nullable String currentDimensionType) {
+        this.currentDimensionType = currentDimensionType;
+        return this;
+    }
+
     //
     // END World tracking.
     // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -443,5 +457,6 @@ public class NettyData implements Clearable {
         }
         currentWorldMinHeight = Integer.MIN_VALUE;
         currentWorldName = null;
+        currentDimensionType = null;
     }
 }

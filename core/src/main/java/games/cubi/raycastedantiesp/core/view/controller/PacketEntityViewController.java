@@ -50,7 +50,7 @@ public abstract class PacketEntityViewController<P> {
     protected EntityConfig entityConfig = null;
     protected PlayerConfig playerConfig = null;
 
-    protected void handleWorldStatePacket(UUID player, String world, UUID worldUUID, int minWorldHeight, int currentTick) {
+    protected void handleWorldStatePacket(UUID player, String world, UUID worldUUID, int minWorldHeight, String dimensionType, int currentTick) {
         PlayerData playerData = PlayerRegistry.get().getPlayerData(player);
         if (playerData == null) {
             Logger.error("Received world state packet for unknown player, uuid=" + player, 2, PacketEntityViewController.class);
@@ -64,7 +64,7 @@ public abstract class PacketEntityViewController<P> {
         NettyData nettyData = playerData.nettyData();
         String previousWorld = nettyData.getCurrentWorldName();
         if (world.equals(previousWorld)) {
-            nettyData.setCurrentWorldMinHeight(minWorldHeight);
+            nettyData.setCurrentWorldMinHeight(minWorldHeight).setCurrentDimensionType(dimensionType);
             return;
         }
 
@@ -79,7 +79,7 @@ public abstract class PacketEntityViewController<P> {
                 nettyData.clearPendingReconciliationState();
                 nettyData.getSelfEntity().clear();
             }
-            nettyData.setCurrentWorldName(world).setCurrentWorldMinHeight(minWorldHeight);
+            nettyData.setCurrentWorldName(world).setCurrentWorldMinHeight(minWorldHeight).setCurrentDimensionType(dimensionType);
         } catch (Exception e) {
             Logger.error(e, 1, PacketEntityViewController.class);
         } finally {

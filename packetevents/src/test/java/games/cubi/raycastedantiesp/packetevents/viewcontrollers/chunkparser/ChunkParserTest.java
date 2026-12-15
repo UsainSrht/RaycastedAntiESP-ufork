@@ -22,6 +22,7 @@ import games.cubi.locatables.implementations.ImmutableBlockLocatable;
 import games.cubi.locatables.implementations.ImmutableBlockSpatialImpl;
 import games.cubi.raycastedantiesp.core.chunks.BlockInfoResolver;
 import games.cubi.raycastedantiesp.core.tracked.TrackedTileEntity;
+import games.cubi.raycastedantiesp.core.view.HiddenBlockPalette;
 import games.cubi.raycastedantiesp.packetevents.view.PacketEventsBlockView;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -106,6 +107,67 @@ class ChunkParserTest {
         var tracked = view.getTrackedTileEntity(world, new ImmutableBlockSpatialImpl(3, 2, 1));
         assertFalse(tracked.visible());
         assertFalse(tracked.clientVisible());
+    }
+
+    @Test
+    void mutatingBlockParserUsesPerCallHiddenBlockOverride() {
+        UUID world = UUID.randomUUID();
+        Chunk_v1_18 section = airSection();
+        section.set(3, 2, 1, 99);
+        TileEntity tileEntity = new TileEntity((byte) (3 << 4 | 1), (short) 2, 0, null);
+        Column column = new Column(0, 0, true, new BaseChunk[]{section}, new TileEntity[]{tileEntity});
+        PacketEventsBlockView view = new PacketEventsBlockView(RESOLVER, true, STABLE_WORLD_EPOCH);
+        view.applyTileEntityCheckMode(true, 0, unused -> {});
+
+        // The constructor default (1) must be ignored in favour of the dimension-specific palette (2).
+        Column replacement = new BlockChunkParser(RESOLVER, ignored -> 1)
+                .parse(view, world, column, 0, HiddenBlockPalette.uniform(2));
+
+        assertNotNull(replacement);
+        assertEquals(2, section.getBlockId(3, 2, 1));
+    }
+
+    @Test
+    void camouflageUsesMostCommonSolidBlockOfTheSection() {
+        UUID world = UUID.randomUUID();
+        Chunk_v1_18 section = airSection();
+        for (int x = 0; x < 5; x++) {
+            section.set(x, 5, 5, 2);
+        }
+        section.set(6, 5, 5, 1);
+        section.set(3, 2, 1, 99);
+        TileEntity tileEntity = new TileEntity((byte) (3 << 4 | 1), (short) 2, 0, null);
+        Column column = new Column(0, 0, true, new BaseChunk[]{section}, new TileEntity[]{tileEntity});
+        PacketEventsBlockView view = new PacketEventsBlockView(RESOLVER, true, STABLE_WORLD_EPOCH);
+        view.applyTileEntityCheckMode(true, 0, unused -> {});
+
+        new BlockChunkParser(RESOLVER, ignored -> 1).parse(view, world, column, 0, HiddenBlockPalette.uniform(1).withCamouflage(true));
+
+        assertEquals(2, section.getBlockId(3, 2, 1));
+    }
+
+    @Test
+    void camouflageFallsBackToPaletteWhenSectionHasNoSolidBlock() {
+        UUID world = UUID.randomUUID();
+        Chunk_v1_18 section = airSection();
+        section.set(3, 2, 1, 99);
+        TileEntity tileEntity = new TileEntity((byte) (3 << 4 | 1), (short) 2, 0, null);
+        Column column = new Column(0, 0, true, new BaseChunk[]{section}, new TileEntity[]{tileEntity});
+        PacketEventsBlockView view = new PacketEventsBlockView(RESOLVER, true, STABLE_WORLD_EPOCH);
+        view.applyTileEntityCheckMode(true, 0, unused -> {});
+
+        new BlockChunkParser(RESOLVER, ignored -> 1).parse(view, world, column, 0, HiddenBlockPalette.uniform(2).withCamouflage(true));
+
+        assertEquals(2, section.getBlockId(3, 2, 1));
+    }
+
+    @Test
+    void hiddenBlockPaletteSplitsOnY() {
+        var palette = HiddenBlockPalette.split(0, 10, 20);
+        assertEquals(10, palette.idAt(0));
+        assertEquals(10, palette.idAt(64));
+        assertEquals(20, palette.idAt(-1));
+        assertEquals(7, HiddenBlockPalette.uniform(7).idAt(-64));
     }
 
     @Test

@@ -21,3 +21,12 @@ Cause: packets for an entity that no longer exists (or is bypassed) looked like 
 
 - **Recently destroyed entities** (`NettyData`, `PacketEntityViewController`, `PacketEventsEntityViewController`): each player remembers recently destroyed entity IDs, and trailing packets for them are dropped instead of queued. Entries expire after `EntitySpawnTask.TICKS_BEFORE_EVICTION` ticks, are capped at 16 (oldest dropped first), and are forgotten on spawn and when reconciliation state is cleared. Covered by tests in `PEEntityStateReconciliationTaskTest`.
 - **Delayed bypass removal** (`EntityBypassRegistry`): `markEntityDespawned` is called from the main thread on `EntityRemoveEvent`, while Netty threads may still be handling that entity's last packets. The bypass is now kept for 10 seconds after despawn before being removed, and re-bypassing an ID cancels the pending removal. Previously the bypass dropped immediately and those trailing packets were queued and evicted.
+
+## Dimension-aware hidden blocks
+
+Hidden tile entities used to be replaced with stone (Y > 0) or deepslate regardless of dimension, which gave them away in the Nether and End.
+
+- Each player's dimension type is tracked in `NettyData` (set on join and respawn). `PacketEventsBlockViewController` builds a `HiddenBlockPalette` per dimension type and uses it for chunk data, block changes and hide transitions.
+- New config `checks.tile-entity.hidden-blocks` (restart required): `overworld` (Y >= 0, default stone), `overworld-deep` (Y < 0, deepslate), `nether` (netherrack), `end` (end stone), `other` (custom dimension types, stone). Values must be full opaque blocks without a block entity, otherwise the default is used.
+- `camouflage` option (off by default): in newly sent chunks, a hidden tile entity becomes the most common solid block of its 16x16x16 section. Later block changes and re-hides use the dimension block.
+- `ChunkParser.parse` takes an optional `HiddenBlockPalette`; `PacketEventsBlockViewController.getHiddenBlockId` is replaced by the abstract `blockStateId(String)`.

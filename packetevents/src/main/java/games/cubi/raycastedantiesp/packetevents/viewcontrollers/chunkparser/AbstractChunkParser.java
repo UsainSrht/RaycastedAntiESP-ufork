@@ -23,6 +23,7 @@ import games.cubi.raycastedantiesp.core.chunks.BlockInfoResolver;
 import games.cubi.raycastedantiesp.core.chunks.ChunkData;
 import games.cubi.raycastedantiesp.core.tracked.TrackedTileEntity;
 import games.cubi.raycastedantiesp.core.view.BlockView;
+import games.cubi.raycastedantiesp.core.view.HiddenBlockPalette;
 import games.cubi.raycastedantiesp.packetevents.replaydata.PacketEventsTileEntityReplayData;
 import org.jetbrains.annotations.Nullable;
 
@@ -32,6 +33,8 @@ import java.util.function.IntUnaryOperator;
 
 abstract class AbstractChunkParser<D> implements ChunkParser {
     private static final TileEntity[] EMPTY_TILE_ENTITIES = new TileEntity[0];
+    private static final int CAMOUFLAGE_UNRESOLVED = -2;
+    private static final int CAMOUFLAGE_NONE = -1;
 
     protected final BlockInfoResolver blockInfoResolver;
     private final boolean mutatePackets;
@@ -53,7 +56,9 @@ abstract class AbstractChunkParser<D> implements ChunkParser {
     protected abstract void storeSection(BlockView blockView, UUID world, int chunkX, int sectionY, int chunkZ, D data);
 
     @Override
-    public final @Nullable Column parse(BlockView blockView, UUID world, Column column, int minimumSectionY) {
+    public final @Nullable Column parse(BlockView blockView, UUID world, Column column, int minimumSectionY, @Nullable HiddenBlockPalette palette) {
+        IntUnaryOperator hiddenBlockID = palette != null ? palette : this.hiddenBlockID;
+        boolean camouflage = palette != null && palette.camouflage();
         BaseChunk[] sections = column.getChunks();
         long[][] managedBySection = null;
         MutableBlockSpatialImpl key = null;
@@ -78,6 +83,7 @@ abstract class AbstractChunkParser<D> implements ChunkParser {
                 continue;
             }
             long[] managed = null;
+            int camouflageID = CAMOUFLAGE_UNRESOLVED;
             for (int localY = 0; localY < ChunkData.CHUNK_SIZE; localY++) {
                 for (int localZ = 0; localZ < ChunkData.CHUNK_SIZE; localZ++) {
                     for (int localX = 0; localX < ChunkData.CHUNK_SIZE; localX++) {
@@ -108,7 +114,16 @@ abstract class AbstractChunkParser<D> implements ChunkParser {
                         } else if (state != null) {
                             boolean visible = state.visible();
                             if (!visible) {
-                                section.set(localX, localY, localZ, hiddenBlockID.applyAsInt(blockY));
+                                int replacement = hiddenBlockID.applyAsInt(blockY);
+                                if (camouflage) {
+                                    if (camouflageID == CAMOUFLAGE_UNRESOLVED) {
+                                        camouflageID = dominantSolidBlock(section);
+                                    }
+                                    if (camouflageID >= 0) {
+                                        replacement = camouflageID;
+                                    }
+                                }
+                                section.set(localX, localY, localZ, replacement);
                                 mutatedBlock = true;
                             }
                             state.setClientVisible(visible);
@@ -154,6 +169,46 @@ abstract class AbstractChunkParser<D> implements ChunkParser {
         }
 
         return mutatePackets && (mutatedBlock || stripped) ? copyColumn(column, filtered) : null;
+    }
+
+    /**
+     * @return The most common occluding, block-entity-free block state in the section, or {@link #CAMOUFLAGE_NONE} if there is none.
+     */
+    private int dominantSolidBlock(Chunk_v1_18 section) {
+        int[] ids = new int[16];
+        int[] counts = new int[16];
+        int distinct = 0;
+        for (int y = 0; y < ChunkData.CHUNK_SIZE; y++) {
+            for (int z = 0; z < ChunkData.CHUNK_SIZE; z++) {
+                for (int x = 0; x < ChunkData.CHUNK_SIZE; x++) {
+                    int id = section.getBlockId(x, y, z);
+                    int slot = 0;
+                    while (slot < distinct && ids[slot] != id) {
+                        slot++;
+                    }
+                    if (slot == distinct) {
+                        if (!blockInfoResolver.isOccluding(id) || blockInfoResolver.hasBlockEntityData(id)) {
+                            continue;
+                        }
+                        if (distinct == ids.length) {
+                            ids = Arrays.copyOf(ids, distinct * 2);
+                            counts = Arrays.copyOf(counts, distinct * 2);
+                        }
+                        ids[distinct++] = id;
+                    }
+                    counts[slot]++;
+                }
+            }
+        }
+        int best = CAMOUFLAGE_NONE;
+        int bestCount = 0;
+        for (int slot = 0; slot < distinct; slot++) {
+            if (counts[slot] > bestCount) {
+                bestCount = counts[slot];
+                best = ids[slot];
+            }
+        }
+        return best;
     }
 
     private boolean sectionMayContainManagedTiles(Chunk_v1_18 section) {

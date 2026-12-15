@@ -97,7 +97,7 @@ public abstract class PacketEventsEntityViewController extends PacketEntityViewC
             int currentTick = CURRENT_TICK_SUPPLIER.getAsInt();
             playerData = handlePlayPhaseLoginPacket(packet.getEntityId(), viewerUUID, currentTick);
             String worldName = packet.getWorldName();
-            handleWorldStatePacket(viewerUUID, worldName, COMMON.resolveWorldUUID(worldName), packet.getDimensionType().getMinY(), currentTick);
+            handleWorldStatePacket(viewerUUID, worldName, COMMON.resolveWorldUUID(worldName), packet.getDimensionType().getMinY(), dimensionTypeName(packet.getDimensionType()), currentTick);
         }
 
         if (playerData == null) {
@@ -277,10 +277,15 @@ public abstract class PacketEventsEntityViewController extends PacketEntityViewC
             case PacketType.Play.Server.RESPAWN -> {
                 WrapperPlayServerRespawn packet = new WrapperPlayServerRespawn(event);
                 String worldName = packet.getWorldName().orElse(null);
-                handleWorldStatePacket(viewer.getUUID(), worldName, worldName == null ? null : COMMON.resolveWorldUUID(worldName), packet.getDimensionType().getMinY(), currentTick);
+                handleWorldStatePacket(viewer.getUUID(), worldName, worldName == null ? null : COMMON.resolveWorldUUID(worldName), packet.getDimensionType().getMinY(), dimensionTypeName(packet.getDimensionType()), currentTick);
             }
             default -> {}
         }
+    }
+
+    private static String dimensionTypeName(com.github.retrooper.packetevents.protocol.world.dimension.DimensionType dimensionType) {
+        Object name = dimensionType.getName();
+        return name == null ? null : String.valueOf(name);
     }
 
     static int normalizeLeashHolderEntityID(int holderEntityID) {

@@ -21,6 +21,7 @@ import games.cubi.locatables.implementations.MutableBlockSpatialImpl;
 import games.cubi.logs.Logger;
 import games.cubi.raycastedantiesp.core.chunks.BlockInfoResolver;
 import games.cubi.raycastedantiesp.core.config.ConfigManager;
+import games.cubi.raycastedantiesp.core.config.raycast.HiddenBlocksConfig;
 import games.cubi.raycastedantiesp.core.config.raycast.TileEntityConfig;
 import games.cubi.raycastedantiesp.core.tracked.NettyTileEntity;
 import games.cubi.raycastedantiesp.core.tracked.TrackedTileEntity;
@@ -28,6 +29,7 @@ import games.cubi.raycastedantiesp.core.players.PlayerData;
 import games.cubi.raycastedantiesp.core.players.PlayerLocatable;
 import games.cubi.raycastedantiesp.core.players.PlayerRegistry;
 import games.cubi.raycastedantiesp.core.view.BlockView;
+import games.cubi.raycastedantiesp.core.view.HiddenBlockPalette;
 import games.cubi.raycastedantiesp.core.view.TransitionType;
 import games.cubi.raycastedantiesp.packetevents.replaydata.PacketEventsTileEntityReplayData;
 import games.cubi.raycastedantiesp.packetevents.viewcontrollers.chunkparser.BlockChunkParser;
@@ -38,6 +40,7 @@ import games.cubi.raycastedantiesp.packetevents.viewcontrollers.chunkparser.Occl
 import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntSupplier;
 
 public abstract class PacketEventsBlockViewController implements PacketListener {
@@ -47,21 +50,62 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
     private final IntSupplier currentTickSupplier;
     private final PacketEventsCommonViewController common;
     private TileEntityConfig tileEntityConfig = null;
+    private static final String DEFAULT_DIMENSION_TYPE = "minecraft:overworld";
+    private final ConcurrentHashMap<String, HiddenBlockPalette> hiddenBlockPalettes = new ConcurrentHashMap<>();
 
     protected PacketEventsBlockViewController(BlockInfoResolver blockInfoResolver, boolean trackAllBlocks, IntSupplier currentTickSupplier) {
         this.blockInfoResolver = blockInfoResolver;
         this.currentTickSupplier = currentTickSupplier;
         common = PacketEventsCommonViewController.get(currentTickSupplier);
         if (false/*trackAllBlocks*/) {
-            mutatingChunkParser = new BlockChunkParser(blockInfoResolver, this::getHiddenBlockId);
-            nonMutatingChunkParser = new NonMutatingBlockChunkParser(blockInfoResolver, this::getHiddenBlockId);
+            mutatingChunkParser = new BlockChunkParser(blockInfoResolver, this::getFallbackHiddenBlockId);
+            nonMutatingChunkParser = new NonMutatingBlockChunkParser(blockInfoResolver, this::getFallbackHiddenBlockId);
         } else {
-            mutatingChunkParser = new OcclusionChunkParser(blockInfoResolver, this::getHiddenBlockId);
-            nonMutatingChunkParser = new NonMutatingOcclusionChunkParser(blockInfoResolver, this::getHiddenBlockId);
+            mutatingChunkParser = new OcclusionChunkParser(blockInfoResolver, this::getFallbackHiddenBlockId);
+            nonMutatingChunkParser = new NonMutatingOcclusionChunkParser(blockInfoResolver, this::getFallbackHiddenBlockId);
         }
     }
 
-    protected abstract int getHiddenBlockId(int blockY);
+    /**
+     * @param namespacedBlockKey e.g. minecraft:stone
+     * @return The default block state ID of that block on the server, or a negative number if the key is not a block.
+     */
+    protected abstract int blockStateId(String namespacedBlockKey);
+
+    private HiddenBlockPalette createHiddenBlockPalette(String dimensionType) {
+        HiddenBlocksConfig config = ConfigManager.get().getTileEntityConfig().hiddenBlocks();
+        HiddenBlockPalette palette = switch (dimensionType) {
+            case "minecraft:the_nether" -> HiddenBlockPalette.uniform(resolveHiddenBlock(config.nether(), HiddenBlocksConfig.DEFAULT_NETHER));
+            case "minecraft:the_end" -> HiddenBlockPalette.uniform(resolveHiddenBlock(config.end(), HiddenBlocksConfig.DEFAULT_END));
+            case "minecraft:overworld", "minecraft:overworld_caves" -> HiddenBlockPalette.split(0,
+                    resolveHiddenBlock(config.overworld(), HiddenBlocksConfig.DEFAULT_OVERWORLD),
+                    resolveHiddenBlock(config.overworldDeep(), HiddenBlocksConfig.DEFAULT_OVERWORLD_DEEP));
+            default -> HiddenBlockPalette.uniform(resolveHiddenBlock(config.other(), HiddenBlocksConfig.DEFAULT_OTHER));
+        };
+        return palette.withCamouflage(config.camouflage());
+    }
+
+    /** A hidden block must be a full opaque cube without a block entity, otherwise it would itself give the tile entity away. */
+    private int resolveHiddenBlock(String configured, String defaultKey) {
+        int id = configured == null ? -1 : blockStateId(configured);
+        if (id >= 0 && blockInfoResolver.isOccluding(id) && !blockInfoResolver.hasBlockEntityData(id)) {
+            return id;
+        }
+        Logger.warning("Invalid hidden block '" + configured + "' in checks.tile-entity.hidden-blocks, it must be a full solid block without a block entity. Using " + defaultKey, 3, PacketEventsBlockViewController.class);
+        return blockStateId(defaultKey);
+    }
+
+    private int getFallbackHiddenBlockId(int blockY) {
+        return paletteFor(DEFAULT_DIMENSION_TYPE).idAt(blockY);
+    }
+
+    private HiddenBlockPalette paletteFor(PlayerData playerData) {
+        return paletteFor(playerData.nettyData().getCurrentDimensionType());
+    }
+
+    private HiddenBlockPalette paletteFor(@Nullable String dimensionType) {
+        return hiddenBlockPalettes.computeIfAbsent(dimensionType == null ? DEFAULT_DIMENSION_TYPE : dimensionType, this::createHiddenBlockPalette);
+    }
 
     @Override
     public void onPacketSend(PacketSendEvent event) {
@@ -110,7 +154,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
             handleSingleBlockChange(event, viewer, playerData, world, packet, tileChecksEnabled);
         } else if (event.getPacketType() == PacketType.Play.Server.MULTI_BLOCK_CHANGE) {
             WrapperPlayServerMultiBlockChange packet = new WrapperPlayServerMultiBlockChange(event);
-            handleMultiBlockChange(event, blockView, world, packet, playerData.playerLocation(), tileChecksEnabled);
+            handleMultiBlockChange(event, blockView, world, packet, playerData.playerLocation(), paletteFor(playerData), tileChecksEnabled);
         } else if (event.getPacketType() == PacketType.Play.Server.BLOCK_ENTITY_DATA) {
             WrapperPlayServerBlockEntityData packet = new WrapperPlayServerBlockEntityData(event);
             ImmutableBlockSpatialImpl position = new ImmutableBlockSpatialImpl(packet.getPosition().getX(), packet.getPosition().getY(), packet.getPosition().getZ());
@@ -126,14 +170,14 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
             if (!visible || !clientVisible) {
                 event.setCancelled(true);
                 if (!visible && clientVisible) {
-                    sendHiddenBlock(viewer, position);
+                    sendHiddenBlock(viewer, position, paletteFor(playerData));
                     tileEntity.setClientVisible(false);
                 }
             }
         } else if (event.getPacketType() == PacketType.Play.Server.CHUNK_DATA) {
             WrapperPlayServerChunkData packet = new WrapperPlayServerChunkData(event);
             ChunkParser parser = tileChecksEnabled ? mutatingChunkParser : nonMutatingChunkParser;
-            @Nullable Column result = parser.parse(blockView, world, packet.getColumn(), playerData.nettyData().getCurrentWorldMinHeight() >> 4);
+            @Nullable Column result = parser.parse(blockView, world, packet.getColumn(), playerData.nettyData().getCurrentWorldMinHeight() >> 4, paletteFor(playerData));
             if (result != null) {
                 packet.setColumn(result);
                 event.markForReEncode(true);
@@ -149,7 +193,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
         blockView.removeChunk(world, packet.getChunkX(), packet.getChunkZ());
     }
 
-    private void handleMultiBlockChange(PacketSendEvent event, BlockView blockView, UUID world, WrapperPlayServerMultiBlockChange packet, PlayerLocatable playerLocation, boolean tileChecksEnabled) {
+    private void handleMultiBlockChange(PacketSendEvent event, BlockView blockView, UUID world, WrapperPlayServerMultiBlockChange packet, PlayerLocatable playerLocation, HiddenBlockPalette palette, boolean tileChecksEnabled) {
         MutableBlockSpatialImpl key = new MutableBlockSpatialImpl(0, 0, 0);
         for (WrapperPlayServerMultiBlockChange.EncodedBlock change : packet.getBlocks()) {
             char blockID = (char) change.getBlockId();
@@ -164,7 +208,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
                 } else if (state != null) {
                     boolean visible = state.visible();
                     if (!visible) {
-                        change.setBlockId(getHiddenBlockId(key.blockY()));
+                        change.setBlockId(palette.idAt(key.blockY()));
                         event.markForReEncode(true);
                     }
                     state.setClientVisible(visible);
@@ -212,11 +256,12 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
     private void processTileEntityTransitions(User viewer, PlayerData playerData) {
         BlockView blockView = playerData.blockView();
         int worldEpoch = playerData.acquireWorldEpoch();
+        HiddenBlockPalette palette = paletteFor(playerData);
         blockView.drainTransitions((type, tileEntity, modeToken, transitionWorldEpoch) ->
-                processTileEntityTransition(viewer, blockView, worldEpoch, type, tileEntity, modeToken, transitionWorldEpoch));
+                processTileEntityTransition(viewer, blockView, palette, worldEpoch, type, tileEntity, modeToken, transitionWorldEpoch));
     }
 
-    private void processTileEntityTransition(User viewer, BlockView blockView, int worldEpoch,
+    private void processTileEntityTransition(User viewer, BlockView blockView, HiddenBlockPalette palette, int worldEpoch,
             TransitionType.Tile type, TrackedTileEntity<?> tileEntity, long modeToken, int transitionWorldEpoch) {
         TrackedTileEntity<PacketEventsTileEntityReplayData> state = resolveCurrentTransitionState(tileEntity, transitionWorldEpoch, worldEpoch);
         if (state == null || state.blockID() == 0) {
@@ -233,7 +278,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
                     return;
                 }
                 if (state.clientVisible()) {
-                    viewer.writePacketSilently(getBlockChangeWith(tileEntity.blockX(), tileEntity.blockY(), tileEntity.blockZ(), getHiddenBlockId(tileEntity.blockY())));
+                    viewer.writePacketSilently(getBlockChangeWith(tileEntity.blockX(), tileEntity.blockY(), tileEntity.blockZ(), palette.idAt(tileEntity.blockY())));
                     state.setClientVisible(false);
                 }
             }
@@ -278,7 +323,7 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
                 boolean visible = state.visible();
                 if (!visible) {
                     event.setCancelled(true);
-                    sendHiddenBlock(viewer, location);
+                    sendHiddenBlock(viewer, location, paletteFor(playerData));
                 }
                 state.setClientVisible(visible);
             }
@@ -287,10 +332,10 @@ public abstract class PacketEventsBlockViewController implements PacketListener 
         }
     }
 
-    private void sendHiddenBlock(User viewer, BlockSpatial location) {
+    private void sendHiddenBlock(User viewer, BlockSpatial location, HiddenBlockPalette palette) {
         viewer.writePacketSilently(new WrapperPlayServerBlockChange(
                 new Vector3i(location.blockX(), location.blockY(), location.blockZ()),
-                getHiddenBlockId(location.blockY())
+                palette.idAt(location.blockY())
         ));
     }
 

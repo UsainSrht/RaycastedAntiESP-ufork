@@ -25,11 +25,16 @@ public record TileEntityConfig(
                 + "Omitted properties are wildcards. All specified properties must match. Specify every property to select one exact state.\n"
                 + "A block is excluded if any list entry matches.")
         @RestartRequired
-        List<BlockSelector> excludedBlocks
+        List<BlockSelector> excludedBlocks,
+        @Comment("Which block a hidden tile entity looks like to the client.")
+        @RestartRequired
+        @Setting("hidden-blocks")
+        HiddenBlocksConfig hiddenBlocks
 ) implements RaycastConfig {
     public static final TileEntityConfig DEFAULT = new TileEntityConfig(
             new RaycastSettings(true, (byte) 3, (short) 8, (short) 64, (short) 24, (short) -1),
-            List.of(BlockSelector.parse("minecraft:beacon"))
+            List.of(BlockSelector.parse("minecraft:beacon")),
+            HiddenBlocksConfig.DEFAULT
     );
 
     public TileEntityConfig {

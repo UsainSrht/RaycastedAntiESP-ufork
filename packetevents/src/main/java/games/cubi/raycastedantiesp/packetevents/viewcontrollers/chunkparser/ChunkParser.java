@@ -10,6 +10,7 @@ package games.cubi.raycastedantiesp.packetevents.viewcontrollers.chunkparser;
 
 import com.github.retrooper.packetevents.protocol.world.chunk.Column;
 import games.cubi.raycastedantiesp.core.view.BlockView;
+import games.cubi.raycastedantiesp.core.view.HiddenBlockPalette;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
@@ -18,5 +19,12 @@ public interface ChunkParser {
     /**
      * Populates the view from the column and returns a replacement only when the outgoing packet was mutated.
      */
-    @Nullable Column parse(BlockView blockView, UUID world, Column column, int minimumSectionY);
+    default @Nullable Column parse(BlockView blockView, UUID world, Column column, int minimumSectionY) {
+        return parse(blockView, world, column, minimumSectionY, (HiddenBlockPalette) null);
+    }
+
+    /**
+     * @param palette replacement blocks for the viewer's dimension; null uses the parser's default.
+     */
+    @Nullable Column parse(BlockView blockView, UUID world, Column column, int minimumSectionY, @Nullable HiddenBlockPalette palette);
 }

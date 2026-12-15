@@ -16,15 +16,16 @@ import org.bukkit.Material;
 import java.util.function.IntSupplier;
 
 public class PaperPacketEventsBlockViewController extends PacketEventsBlockViewController {
-    private final int stoneBlockId = SpigotConversionUtil.fromBukkitBlockData(Material.STONE.createBlockData()).getGlobalId();
-    private final int deepslateBlockId = SpigotConversionUtil.fromBukkitBlockData(Material.DEEPSLATE.createBlockData()).getGlobalId();
-
     public PaperPacketEventsBlockViewController(BlockInfoResolver blockInfoResolver, boolean trackAllBlocks, IntSupplier currentTickSupplier) {
         super(blockInfoResolver, trackAllBlocks, currentTickSupplier);
     }
 
     @Override
-    protected int getHiddenBlockId(int blockY) {
-        return blockY > 0 ? stoneBlockId : deepslateBlockId;
+    protected int blockStateId(String namespacedBlockKey) {
+        Material material = Material.matchMaterial(namespacedBlockKey);
+        if (material == null || !material.isBlock()) {
+            return -1;
+        }
+        return SpigotConversionUtil.fromBukkitBlockData(material.createBlockData()).getGlobalId();
     }
 }
